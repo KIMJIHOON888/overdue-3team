@@ -176,9 +176,9 @@ td.nw{white-space:nowrap}
    3팀 연체기업 관리 장부  — 화면 (SM 화면 + 팀장 링크 화면)
    © 오너스경영연구소 · 무단 복제·배포 금지
    ===================================================================== */
-const VER = 'v1.0.0';
+const VER = 'v1.1.0';
 // ▼ Apps Script 웹앱 주소를 넣으면 팀장 링크가 짧아집니다. (비워 두면 SM 화면에서 입력한 주소를 사용)
-const API_URL = '';
+const API_URL = 'https://script.google.com/macros/s/AKfycbwJexCGIDIT68ISzvPg5jofVpU0RB3dee_KCtwf21G8AVL13hHTkqkObfSmczlsjJLqTg/exec';
 
 const SM_NAME = '김지훈';
 const REASONS = ['법인 자금·내부사정','개인 경제사정(소득감소·실직)','이체계좌 잔액부족','계좌·카드 변경/만료','고객 연락두절','보험료 부담·상품 불만','타사 이관','고객 해지 의사','대표·담당자 변경','모집 시 설명 부족','기타'];
@@ -188,11 +188,15 @@ const RATE_TIP = '<b>본인유지율 보는 법</b><br>AZ포털 → 계약관리
 
 const params = new URLSearchParams(location.search);
 const LK = params.get('k') || '';
-const S = { mode: LK ? 'leader' : 'sm', pw: '', cases: [], rates: [], leaders: [], tab: 'ALL', month: curMonth(), leader: null, dirty: {}, seen: '' };
+const S = { mode: LK ? 'leader' : 'sm', pw: '', all: [], cases: [], rates: [], leaders: [], tab: 'ALL', month: curMonth(), monthSet: false, leader: null, dirty: {}, seen: '' };
 
 /* ───────── 공통 도우미 ───────── */
 function p2(n){ return String(n).padStart(2,'0'); }
 function curMonth(){ const t=new Date(); return t.getFullYear()+'-'+p2(t.getMonth()+1); }
+function monthsOf(list){ const m={}; list.forEach(c=>{ if(c.month) m[c.month]=1; }); return Object.keys(m).sort().reverse(); }
+function applyMonth(){ S.cases = S.all.filter(c=>c.month===S.month); }
+function pickLatestMonth(){ if(S.monthSet) return; const ms=monthsOf(S.all); S.month = ms[0] || curMonth(); S.monthSet=true; }
+function ymKor(ym){ const m=/^(\d{4})-(\d{2})$/.exec(ym||''); return m ? m[1]+'년 '+(+m[2])+'월' : ym; }
 function todayStr(){ const t=new Date(); return t.getFullYear()+'-'+p2(t.getMonth()+1)+'-'+p2(t.getDate()); }
 function esc(s){ return String(s==null?'':s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
 function lsGet(k){ try{ return localStorage.getItem(k)||''; }catch(e){ return ''; } }
@@ -249,9 +253,17 @@ function payBadge(c){ const p=payState(c); return '<span class="badge pay '+p.cl
 function sortCases(a,b){ return stRank(a)-stRank(b) || num(b.premium)-num(a.premium) || String(a.holder).localeCompare(String(b.holder),'ko'); }
 
 /* ───────── 팀장 / SM 이관 묶음 ───────── */
-function leaderNames(){ return S.leaders.map(l=>l.name); }
+const SM_FC_RE = /^김지훈\s*(\(.*\))?$/;   // '김지훈', '김지훈(유래경)' → SM 직접관리
+function retiredNames(){ return S.leaders.filter(l=>l.retired==='Y').map(l=>l.name); }
+function isSMCase(c){ return SM_FC_RE.test(c.fc||'') || retiredNames().indexOf(c.fc)>=0 || !c.fc; }
+// 팀장 명단 = 그 달 장부(엑셀)의 담당FC에서 자동으로 (SM·퇴사 표시 이름 제외)
+function leaderNames(){
+  const order=S.leaders.map(l=>l.name), seen={};
+  S.cases.forEach(c=>{ if(!isSMCase(c)) seen[c.fc]=1; });
+  return Object.keys(seen).sort((a,b)=>{ const ia=order.indexOf(a), ib=order.indexOf(b); return (ia<0?999:ia)-(ib<0?999:ib) || a.localeCompare(b,'ko'); });
+}
 function leaderTitle(name){ const l=S.leaders.find(x=>x.name===name); return (l&&l.title)||'팀장'; }
-function groupOf(c){ return leaderNames().indexOf(c.fc)>=0 ? c.fc : 'SM'; }
+function groupOf(c){ return isSMCase(c) ? 'SM' : c.fc; }
 function origOf(c){ const m=/^김지훈\s*\((.+)\)\s*$/.exec(c.fc||''); if(m) return m[1].trim(); if((c.fc||'')===SM_NAME) return ''; return c.fc||''; }
 function rateOf(name, month){ const r=S.rates.find(x=>x.leader===name && x.month===month); return r ? r.rate : ''; }
 function groups(){
@@ -313,29 +325,29 @@ async function copyText(t){
 /* =====================================================================
    보고서 문장 만들기
    ===================================================================== */
+// ── 보고 문장 (대장 확정 양식 2026-12-14) ──
+//  1) 업체 [상태] — 월납 75만원, 13회차 납입, 이체일 10일, 최종납입 26년 9월입니다 / 미납사유는 OO이며 납입가능일은 【12월 15일】입니다.
+//  빈 칸은 '미기재' · 납입일이 있으면 "…【12월 15일】이며 12월 15일 납입 완료되었습니다."
+function korDate(s){ const m=/^(\d{4})-(\d{2})-(\d{2})/.exec(s||''); return m ? (+m[2])+'월 '+(+m[3])+'일' : ''; }
+function manwon(v){ if(v===''||v==null) return ''; const n=num(v); if(!n) return ''; return n>=10000 ? Math.floor(n/10000).toLocaleString('ko-KR')+'만원' : n.toLocaleString('ko-KR')+'원'; }
 function paySentence(c){
-  const p=payState(c);
-  if(p.k==='paid') return c.promise ? '납입가능일 '+md(c.promise)+' → '+md(c.paidDate)+' 납입 확인되었습니다.' : md(c.paidDate)+' 납입 확인되었습니다.';
-  if(p.k==='over') return '납입가능일('+md(c.promise)+')이 지났으나 아직 납입이 확인되지 않았습니다.';
-  if(p.k==='due') return md(c.promise)+' 납입 예정입니다.';
-  return '납입가능일은 아직 미정입니다.';
+  const pd = c.promise ? korDate(c.promise) : '미기재';
+  if(c.paidDate) return '납입가능일은 【'+pd+'】이며 '+korDate(c.paidDate)+' 납입 완료되었습니다.';
+  return '납입가능일은 【'+pd+'】입니다.';
 }
 function caseSentence(c, i, isSM){
   let head = i+') '+c.holder;
   if(isSM){ const o=origOf(c); if(o) head += ' (원담당 '+o+')'; }
   if(c.status) head += ' ['+c.status+']';
-  const info=[];
-  if(c.premium) info.push('월보험료 '+won(c.premium));
-  if(c.round) info.push(c.round+'회차');
-  if(c.xfer) info.push('이체일 '+String(c.xfer).replace(/일$/,'')+'일');
-  if(c.lastPaid) info.push('최종납월 '+ymTxt(c.lastPaid));
-  let s = head+' — ' + (info.length ? info.join(', ')+'입니다. ' : '');
-  s += c.reason ? "미납사유는 '"+one(c.reason)+"'이고, " : '미납사유는 미기재이고, ';
-  s += c.action ? "조치방안은 '"+one(c.action)+"', " : '조치방안은 미기재, ';
-  s += c.possib ? "유지가능성은 '"+c.possib+"'입니다. " : '유지가능성은 미기재입니다. ';
-  // 완료·종결 건은 납입가능일이 없으면 "미정" 문장을 붙이지 않음
-  if(!(isClosed(c) && payState(c).k==='none')) s += paySentence(c);
-  return s.trim();
+  const prem = manwon(c.premium);
+  const info = [
+    prem ? '월납 '+prem : '월납 미기재',
+    c.round ? c.round+'회차 납입' : '납입회차 미기재',
+    c.xfer ? '이체일 '+String(c.xfer).replace(/일$/,'')+'일' : '이체일 미기재',
+    c.lastPaid ? '최종납입 '+ymTxt(c.lastPaid) : '최종납입 미기재'
+  ];
+  const reason = one(c.reason).replace(/[.\s]+$/,'') || '미기재';
+  return head+' — '+info.join(', ')+'입니다 / 미납사유는 '+reason+'이며 '+paySentence(c);
 }
 function sectionText(g){
   const isSM = g.key==='SM';
@@ -399,7 +411,7 @@ function renderLogin(msg){
 
 async function smReload(){
   const d = await api('smLoad',{pw:S.pw});
-  S.cases=d.cases||[]; S.rates=d.rates||[]; S.leaders=d.leaders||[];
+  S.all=d.cases||[]; S.rates=d.rates||[]; S.leaders=d.leaders||[]; pickLatestMonth(); applyMonth();
   S.seen = lsGet('od3_seen');
   if(S.tab!=='ALL' && S.tab!=='SM' && leaderNames().indexOf(S.tab)<0) S.tab='ALL';
 }
@@ -428,28 +440,30 @@ function renderSM(){
 
   document.getElementById('app').innerHTML =
     '<div class="top"><div class="top-in"><div class="brand"><span class="t serif">3팀 연체기업 관리 장부</span><span class="s">SM '+SM_NAME+' · '+VER+'</span></div>'
-    + '<div class="ctl"><label class="month">기준월 <input type="month" id="mon" value="'+S.month+'"></label>'
+    + '<div class="ctl"><label class="month">장부 월 <input type="month" id="mon" value="'+S.month+'"></label>'
     + '<button class="btn ghost" id="bImport">📥 엑셀 불러오기</button><button class="btn ghost" id="bLinks">🔗 팀장 링크</button>'
     + '<button class="btn ghost" id="bRefresh">↻ 새로고침</button><button class="btn gold" id="bReportAll">📋 3팀 전체 보고서</button></div></div></div>'
     + '<div class="wrap">'
     + '<div class="chips"><span class="chip">전체 <b>'+S.cases.length+'</b>건</span><span class="chip">진행 중 <b>'+active.length+'</b>건 · 월보험료 <b>'+sumPrem.toLocaleString('ko-KR')+'</b>원</span>'
     + '<span class="chip'+(over?' bad':'')+'">납입기한 경과 <b>'+over+'</b>건</span><span class="chip">납입완료 <b>'+paid+'</b>건</span>'
+    + (monthsOf(S.all).length ? '<span class="chip">📁 월별 장부 '+monthsOf(S.all).map(m=>'<button class="btn sm'+(m===S.month?' navy':'')+'" data-mon="'+m+'">'+ymKor(m)+'</button>').join(' ')+'</span>' : '')
     + (nw.length ? '<span class="chip new">🔔 팀장 새 기재 <b>'+nw.length+'</b>건 <button class="btn sm" id="bSeen">확인 완료</button></span>' : '')
     + '</div>'
     + '<div class="tabs">'+tabs.map(t=>'<button class="tab'+(S.tab===t.key?' on':'')+'" data-tab="'+esc(t.key)+'"><div class="n">'+esc(t.label)+' '+t.n+'</div><div class="m">'+esc(t.m)+'</div></button>').join('')+'</div>'
     + gbar
-    + (S.cases.length ? tableHtml(shown) : '<div class="tbl-wrap"><div class="loading">아직 장부가 비어 있습니다.<br>위의 <b>📥 엑셀 불러오기</b>로 총무님 관리대장 엑셀을 올리면 3팀 건만 들어옵니다.</div></div>')
+    + (S.cases.length ? tableHtml(shown) : '<div class="tbl-wrap"><div class="loading">'+esc(ymKor(S.month))+' 장부가 비어 있습니다.<br>위의 <b>📥 엑셀 불러오기</b>로 총무님 관리대장 엑셀을 올리면 3팀 건만 이 달 장부로 들어옵니다.</div></div>')
     + '<div class="foot">© 오너스경영연구소 · 무단 복제·배포 금지</div></div>'
     + '<input type="file" id="fImport" accept=".xlsx,.xls" class="hidden">';
 
   const $=id=>document.getElementById(id);
-  $('mon').onchange=e=>{ if(/^\d{4}-\d{2}$/.test(e.target.value)){ S.month=e.target.value; renderSM(); } };
+  $('mon').onchange=e=>{ if(/^\d{4}-\d{2}$/.test(e.target.value)){ S.month=e.target.value; applyMonth(); S.tab='ALL'; renderSM(); } };
+  document.querySelectorAll('[data-mon]').forEach(b=>b.onclick=()=>{ S.month=b.dataset.mon; applyMonth(); S.tab='ALL'; renderSM(); });
   $('bImport').onclick=()=>$('fImport').click();
   $('fImport').onchange=e=>{ const f=e.target.files[0]; e.target.value=''; if(f) importExcel(f); };
   $('bLinks').onclick=showLinks;
   $('bRefresh').onclick=async()=>{ try{ await smReload(); renderSM(); toast('최신 내용으로 불러왔습니다.'); }catch(e){ toast(e.message); } };
   $('bReportAll').onclick=()=>showReport(null);
-  if($('bSeen')) $('bSeen').onclick=()=>{ const mx=S.cases.reduce((a,c)=>c.updAt>a?c.updAt:a,''); lsSet('od3_seen',mx); S.seen=mx; renderSM(); };
+  if($('bSeen')) $('bSeen').onclick=()=>{ const mx=S.all.reduce((a,c)=>c.updAt>a?c.updAt:a,''); lsSet('od3_seen',mx); S.seen=mx; renderSM(); };
   document.querySelectorAll('[data-tab]').forEach(b=>b.onclick=()=>{ S.tab=b.dataset.tab; renderSM(); });
   if($('gReport')) $('gReport').onclick=()=>showReport([S.tab]);
   if($('gLink')) $('gLink').onclick=async()=>{ const l=S.leaders.find(x=>x.name===S.tab); if(!l) return; if(l.active!=='Y'){ toast('사용 중지된 링크입니다. 🔗 팀장 링크에서 다시 켜 주세요.'); return; } toast((await copyText(linkOf(l)))?'링크가 복사되었습니다.':'복사 실패'); };
@@ -541,8 +555,8 @@ function editCase(id){
     const btn=q('[data-x=save]'); btn.disabled=true; q('#eErr').textContent='';
     const fields={reason:q('#eReason').value, action:q('#eAction').value, possib:segVal(q('#ePossib')), promise:q('#ePromise').value, paidDate:q('#ePaid').value, status:q('#eStatus').value, smc:q('#eSmc').value};
     try{
-      const nc=await api('smSave',{pw:S.pw, id:c.id, base:c.updAt, fields:fields});
-      const i=S.cases.findIndex(x=>x.id===c.id); S.cases[i]=nc; closeModal(); renderSM(); toast('저장되었습니다.');
+      const nc=await api('smSave',{pw:S.pw, id:c.id, month:c.month, base:c.updAt, fields:fields});
+      Object.assign(c,nc); closeModal(); renderSM(); toast('저장되었습니다.');
     }catch(e){ q('#eErr').textContent=e.message; btn.disabled=false; }
   };
 }
@@ -557,15 +571,20 @@ function kakaoMsg(l){
 }
 function showLinks(){
   const local = /^(file:|about:)/.test(location.protocol) || /^(localhost|127\.)/.test(location.hostname);
-  const m=openModal('<h3>🔗 팀장 링크 관리</h3><div class="bd">'
+  const now = leaderNames();
+  const cur = now.map(n=>S.leaders.find(l=>l.name===n)).filter(Boolean);
+  const retired = S.leaders.filter(l=>l.retired==='Y');
+  const m=openModal('<h3>🔗 팀장 링크 관리 · '+esc(ymKor(S.month))+'</h3><div class="bd">'
     + (local ? '<div class="warn">지금 이 화면은 내 컴퓨터 파일로 열려 있어 링크가 팀장님 휴대폰에서 열리지 않습니다. GitHub Pages에 올린 주소로 들어와서 링크를 복사하세요.</div>' : '')
-    + '<div class="sub" style="margin-bottom:10px">팀장님마다 링크가 다르며, 각자 자기 담당 업체만 보입니다. 링크가 새어 나갔다면 [새로 발급]을 누르세요 — 예전 링크는 즉시 막힙니다.</div>'
-    + S.leaders.map(l=>'<div class="lk"><span class="nm">'+esc(l.name+l.title)+' '+(l.active==='Y'?'<span class="badge b-ok">사용</span>':'<span class="badge b-grey">중지</span>')+'</span>'
+    + '<div class="sub" style="margin-bottom:10px">팀장 명단은 이 달 엑셀의 담당FC에서 자동으로 만들어집니다. 팀장님마다 링크가 다르며 각자 자기 담당 업체만 보입니다. 링크가 새어 나갔다면 [새로 발급] — 예전 링크는 즉시 막힙니다.<br>퇴사한 사람 이름이 담당FC로 올라오면 [퇴사 표시]를 누르세요. 그 이름의 업체는 앞으로도 계속 SM 직접관리(퇴사자 이관)로 들어갑니다.</div>'
+    + (cur.length ? '' : '<div class="loading" style="padding:16px 0">이 달 장부에 팀장 담당 업체가 없습니다.</div>')
+    + cur.map(l=>'<div class="lk"><span class="nm">'+esc(l.name+l.title)+' '+(l.active==='Y'?'<span class="badge b-ok">사용</span>':'<span class="badge b-grey">중지</span>')+'</span>'
       + '<span class="url">'+esc(linkOf(l))+'</span>'
       + '<button class="btn sm" data-a="copy" data-n="'+esc(l.name)+'">링크 복사</button><button class="btn sm gold" data-a="kakao" data-n="'+esc(l.name)+'">카톡 안내문 복사</button>'
-      + '<button class="btn sm" data-a="token" data-n="'+esc(l.name)+'">새로 발급</button><button class="btn sm" data-a="active" data-n="'+esc(l.name)+'">'+(l.active==='Y'?'중지':'다시 사용')+'</button></div>').join('')
-    + '<div class="row2" style="margin-top:14px"><div class="f"><label>팀장 추가 (이름은 관리대장 담당FC와 똑같이)</label><input id="nlName" placeholder="예) 홍길동"></div>'
-    + '<div class="f"><label>&nbsp;</label><button class="btn navy" id="nlAdd" style="width:100%">추가</button></div></div>'
+      + '<button class="btn sm" data-a="token" data-n="'+esc(l.name)+'">새로 발급</button><button class="btn sm" data-a="active" data-n="'+esc(l.name)+'">'+(l.active==='Y'?'중지':'다시 사용')+'</button>'
+      + '<button class="btn sm" data-a="retire" data-n="'+esc(l.name)+'">퇴사 표시</button></div>').join('')
+    + (retired.length ? '<div class="f" style="margin-top:14px"><label>퇴사 표시된 이름 (링크 사용 불가 · 업체는 SM 직접관리)</label>'
+      + retired.map(l=>'<div class="lk"><span class="nm">'+esc(l.name)+' <span class="badge b-grey">퇴사</span></span><button class="btn sm" data-a="unretire" data-n="'+esc(l.name)+'">퇴사 해제</button></div>').join('')+'</div>' : '')
     + '<div class="f"><label>서버 주소</label><input id="srvUrl" value="'+esc(apiUrl())+'" '+(API_URL?'disabled':'')+'><div class="sub">'+(API_URL?'파일에 고정된 주소입니다.':'바꾸면 이후 복사하는 링크에 새 주소가 들어갑니다.')+'</div></div>'
     + '</div><div class="ft"><button class="btn" data-x="close">닫기</button></div>', true);
   m.querySelector('[data-x=close]').onclick=closeModal;
@@ -577,13 +596,11 @@ function showLinks(){
       if(b.dataset.a==='kakao'){ toast((await copyText(kakaoMsg(l)))?'카톡 안내문 복사됨 — 팀장님께 붙여넣어 보내세요.':'복사 실패'); return; }
       if(b.dataset.a==='token'){ if(!(await askConfirm('링크 새로 발급', esc(l.name)+'팀장님의 예전 링크는 바로 막힙니다. 새 링크를 다시 보내야 합니다.', '새로 발급'))){ showLinks(); return; } await api('smLeaderToken',{pw:S.pw,name:l.name}); }
       if(b.dataset.a==='active'){ await api('smLeaderActive',{pw:S.pw,name:l.name,active:l.active!=='Y'}); }
+      if(b.dataset.a==='retire'){ if(!(await askConfirm('퇴사 표시', esc(l.name)+'님을 퇴사로 표시합니다.<br>· 링크가 막힙니다.<br>· 이 이름으로 올라오는 업체는 지금부터 SM 직접관리(퇴사자 이관)로 들어가며 유지율을 보지 않습니다.', '퇴사 표시'))){ showLinks(); return; } await api('smLeaderRetire',{pw:S.pw,name:l.name,retired:true}); }
+      if(b.dataset.a==='unretire'){ await api('smLeaderRetire',{pw:S.pw,name:l.name,retired:false}); }
       await smReload(); showLinks(); renderSMKeepModal();
     }catch(e){ toast(e.message); }
   });
-  m.querySelector('#nlAdd').onclick=async()=>{
-    const n=m.querySelector('#nlName').value.trim(); if(!n){ toast('이름을 입력하세요.'); return; }
-    try{ await api('smLeaderAdd',{pw:S.pw,name:n,title:'팀장'}); await smReload(); showLinks(); renderSMKeepModal(); toast(n+'팀장 추가됨'); }catch(e){ toast(e.message); }
-  };
 }
 function renderSMKeepModal(){ const root=document.getElementById('modalRoot'); const keep=root.firstChild; renderSM(); if(keep && !root.firstChild) root.appendChild(keep); }
 
@@ -646,13 +663,22 @@ async function importExcel(file){
   try{ parsed = parseWorkbook(await file.arrayBuffer()); }catch(e){ toast(e.message||'엑셀을 읽지 못했습니다.'); return; }
   if(!parsed.rows.length){ toast('엑셀에서 3팀 건을 찾지 못했습니다.'); return; }
   const ids=new Set(S.cases.map(c=>c.id)); const isNew=parsed.rows.filter(r=>!ids.has(r.id)).length;
-  const dup = parsed.rows.length - new Set(parsed.rows.map(r=>r.id)).size;
-  const ok = await askConfirm('엑셀 불러오기',
-    '<p><b>'+esc(file.name)+'</b> ('+esc(parsed.sheet)+' 시트)</p><p>전체 '+parsed.total+'건 중 <b>3팀 '+parsed.rows.length+'건</b>을 장부에 반영합니다.<br>· 새로 추가: <b>'+isNew+'</b>건<br>· 이미 있는 건: '+(parsed.rows.length-isNew)+'건 — 기본정보·상태만 엑셀 값으로 갱신</p>'
+  const newIds=new Set(parsed.rows.map(r=>r.id)); const removed=S.cases.filter(c=>!newIds.has(c.id)).length;
+  const dup = parsed.rows.length - newIds.size;
+  const known=S.leaders.map(l=>l.name), ret=retiredNames(), fcs={};
+  parsed.rows.forEach(r=>{ if(r.fc && !SM_FC_RE.test(r.fc)) fcs[r.fc]=(fcs[r.fc]||0)+1; });
+  const newNames=Object.keys(fcs).filter(n=>known.indexOf(n)<0);
+  const retNames=Object.keys(fcs).filter(n=>ret.indexOf(n)>=0);
+  const ok = await askConfirm('엑셀 불러오기 — '+ymKor(S.month)+' 장부',
+    '<p><b>'+esc(file.name)+'</b> ('+esc(parsed.sheet)+' 시트)</p>'
+    + '<p>전체 '+parsed.total+'건 중 <b>3팀 '+parsed.rows.length+'건</b>으로 <b>'+esc(ymKor(S.month))+' 장부</b>를 맞춥니다.<br>· 새로 추가: <b>'+isNew+'</b>건<br>· 이미 있는 건: '+(parsed.rows.length-isNew)+'건 — 기본정보·상태만 엑셀 값으로 갱신'
+    + (removed ? '<br>· <b style="color:var(--red)">엑셀에 없어서 이 달 장부에서 빠지는 건: '+removed+'건</b> (기재 내용도 함께 빠짐)' : '') + '</p>'
+    + (newNames.length ? '<div class="warn">새 담당자 '+newNames.length+'명 — 팀장 링크가 자동으로 만들어집니다: <b>'+newNames.map(esc).join(', ')+'</b><br>퇴사자라면 반영 후 🔗 팀장 링크에서 [퇴사 표시]를 눌러 주세요.</div>' : '')
+    + (retNames.length ? '<p class="sub">퇴사 표시된 이름('+retNames.map(esc).join(', ')+')의 업체는 SM 직접관리로 들어갑니다.</p>' : '')
     + (dup ? '<div class="warn">같은 증권번호가 엑셀에 '+dup+'건 중복되어 있습니다. 아래쪽 줄 값이 최종 반영됩니다.</div>' : '')
-    + '<p class="sub">팀장님·SM이 기재한 미납사유·조치방안·유지가능성·납입가능일·납입일·SM코멘트는 <b>지우지 않고 그대로 둡니다.</b> (비어 있는 칸만 엑셀 값으로 채움)</p>', '반영하기');
+    + '<p class="sub">다른 달로 저장하려면 취소 후 위쪽 [장부 월]을 먼저 바꾸세요. 같은 달 안에서 다시 불러오면 팀장님·SM이 기재한 미납사유·조치방안·유지가능성·납입가능일·납입일·SM코멘트는 지우지 않습니다. (비어 있는 칸만 엑셀 값으로 채움)</p>', '반영하기');
   if(!ok) return;
-  try{ const r=await api('smImport',{pw:S.pw, rows:parsed.rows}); await smReload(); renderSM(); toast('반영 완료 — 추가 '+r.added+' · 갱신 '+r.updated+' · 변경없음 '+r.same); }
+  try{ const r=await api('smImport',{pw:S.pw, month:S.month, rows:parsed.rows}); await smReload(); renderSM(); toast(ymKor(S.month)+' 반영 완료 — 추가 '+r.added+' · 갱신 '+r.updated+' · 변경없음 '+r.same+(r.removed?' · 빠짐 '+r.removed:'')+(r.newLeaders&&r.newLeaders.length?' · 새 팀장 '+r.newLeaders.length+'명':'')); }
   catch(e){ toast(e.message); }
 }
 
@@ -663,7 +689,7 @@ async function leaderBoot(){
   if(!apiUrl()){ leaderError('링크에 서버 주소가 없습니다. SM에게 링크를 다시 받아 주세요.'); return; }
   try{
     const d=await api('leaderLoad',{k:LK});
-    S.leader=d.leader; S.cases=d.cases||[]; S.rates=d.rates||[]; S.leaders=[{name:d.leader.name,title:d.leader.title}];
+    S.leader=d.leader; S.all=d.cases||[]; S.rates=d.rates||[]; S.leaders=[{name:d.leader.name,title:d.leader.title}]; pickLatestMonth(); applyMonth();
     renderLeader();
   }catch(e){ leaderError(e.message); }
 }
@@ -677,7 +703,7 @@ function renderLeader(){
     '<div class="top"><div class="top-in"><div class="brand"><span class="t serif">'+esc(L.name+L.title)+' · 연체기업 관리</span><span class="s">3팀 · SM '+SM_NAME+'</span></div>'
     + '<div class="ctl"><button class="btn ghost" id="lRefresh">↻ 새로고침</button></div></div></div>'
     + '<div class="lwrap">'
-    + '<div class="ratebox"><div class="h">본인유지율 '+tipHtml()+'</div><div class="r"><input type="month" id="lMon" value="'+S.month+'"><input class="rv" id="lRate" inputmode="decimal" placeholder="예) 92.5" value="'+esc(rateOf(L.name,S.month))+'"> % <button class="btn gold" id="lRateSave">저장</button></div>'
+    + '<div class="ratebox"><div class="h">장부 월 · 본인유지율 '+tipHtml()+'</div><div class="r"><select id="lMon" style="border:1px solid var(--line);border-radius:8px;padding:8px">'+(function(){ const ms=monthsOf(S.all); if(ms.indexOf(curMonth())<0) ms.unshift(curMonth()); if(ms.indexOf(S.month)<0) ms.unshift(S.month); return ms.sort().reverse().map(m=>'<option value="'+m+'"'+(m===S.month?' selected':'')+'>'+ymKor(m)+'</option>').join(''); })()+'</select><input class="rv" id="lRate" inputmode="decimal" placeholder="예) 92.5" value="'+esc(rateOf(L.name,S.month))+'"> % <button class="btn gold" id="lRateSave">저장</button></div>'
     + '<div class="sub" id="lRateInfo" style="margin-top:6px"></div></div>'
     + '<div class="chips"><span class="chip">담당 <b>'+list.length+'</b>건</span><span class="chip">진행 중 <b>'+active.length+'</b>건</span>'
     + '<span class="chip'+(active.filter(c=>payState(c).k==='over').length?' bad':'')+'">기한경과 <b>'+active.filter(c=>payState(c).k==='over').length+'</b>건</span></div>'
@@ -687,10 +713,9 @@ function renderLeader(){
   const $=id=>document.getElementById(id);
   const showRateInfo=()=>{ const r=S.rates.find(x=>x.leader===L.name&&x.month===S.month); $('lRateInfo').textContent = r&&r.updAt ? monthLabel(S.month)+' 저장됨 · '+r.updAt : monthLabel(S.month)+' 아직 입력 안 함'; };
   showRateInfo();
-  $('lMon').onchange=e=>{ if(/^\d{4}-\d{2}$/.test(e.target.value)){ S.month=e.target.value; $('lRate').value=rateOf(L.name,S.month); showRateInfo(); } };
+  $('lMon').onchange=async e=>{ if(Object.keys(S.dirty).length && !(await askConfirm('다른 달 보기','저장하지 않은 내용이 있습니다. 버리고 다른 달을 볼까요?','이동'))){ e.target.value=S.month; return; } S.dirty={}; S.month=e.target.value; applyMonth(); renderLeader(); };
   $('lRateSave').onclick=async()=>{ const b=$('lRateSave'); b.disabled=true; try{ const r=await api('leaderRate',{k:LK,month:S.month,rate:$('lRate').value.trim()}); upsertRate(r); showRateInfo(); toast('유지율이 SM에게 전달되었습니다.'); }catch(e){ toast(e.message); } b.disabled=false; };
   $('lRefresh').onclick=async()=>{ if(Object.keys(S.dirty).length && !(await askConfirm('새로고침','저장하지 않은 내용이 있습니다. 버리고 새로 불러올까요?','새로고침'))) return; S.dirty={}; leaderBoot(); };
-  bindReasonPicker(document);
   list.forEach(c=>bindLeaderCard(c));
 }
 function leaderCard(c){
@@ -698,7 +723,7 @@ function leaderCard(c){
   return '<div class="card'+(isClosed(c)?' closed':'')+'" data-card="'+esc(c.id)+'"><div class="ch"><span class="co">'+esc(c.holder)+'</span>'+stBadge(c)+'<span class="ins">'+esc(c.insurer)+'</span></div><div class="cb">'
     + infoGrid(c)
     + (c.smc ? '<div class="smbox"><b>SM 코멘트</b>'+esc(c.smc)+'</div>' : '')
-    + '<div class="f"><label>미납사유</label><textarea id="r_'+id+'" data-f="reason">'+esc(c.reason)+'</textarea>'+reasonPicker('r_'+id)+'</div>'
+    + '<div class="f"><label>미납사유</label><textarea id="r_'+id+'" data-f="reason">'+esc(c.reason)+'</textarea></div>'
     + '<div class="f"><label>조치방안</label><input data-f="action" list="dlAction" value="'+esc(c.action)+'" placeholder="목록에서 고르거나 직접 입력"></div>'
     + '<div class="f"><label>유지가능성</label>'+segHtml('p_'+id,c.possib)+'</div>'
     + '<div class="row2"><div class="f"><label>납입가능일</label><input type="date" data-f="promise" value="'+esc(c.promise)+'"></div>'
@@ -717,8 +742,8 @@ function bindLeaderCard(c){
     const b=card.querySelector('[data-save]'); b.disabled=true;
     const fields={reason:val('reason'), action:val('action'), possib:segVal(seg), promise:val('promise'), paidDate:val('paidDate')};
     try{
-      const nc=await api('leaderSave',{k:LK,id:c.id,base:c.updAt,fields:fields});
-      Object.assign(c,nc); const i=S.cases.findIndex(x=>x.id===nc.id); if(i>=0) S.cases[i]=c;
+      const nc=await api('leaderSave',{k:LK,id:c.id,month:c.month,base:c.updAt,fields:fields});
+      Object.assign(c,nc);
       delete S.dirty[c.id]; st.textContent='저장됨 · '+nc.updAt+' (SM에게 전달됨)'; st.classList.remove('dirty'); toast('저장되었습니다. SM에게 바로 전달됩니다.');
     }catch(e){ toast(e.message); st.textContent=e.message; st.classList.add('dirty'); }
     b.disabled=false;
