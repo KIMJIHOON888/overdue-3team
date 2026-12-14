@@ -176,7 +176,7 @@ td.nw{white-space:nowrap}
    3팀 연체기업 관리 장부  — 화면 (SM 화면 + 팀장 링크 화면)
    © 오너스경영연구소 · 무단 복제·배포 금지
    ===================================================================== */
-const VER = 'v1.1.0';
+const VER = 'v1.2.0';
 // ▼ Apps Script 웹앱 주소를 넣으면 팀장 링크가 짧아집니다. (비워 두면 SM 화면에서 입력한 주소를 사용)
 const API_URL = 'https://script.google.com/macros/s/AKfycbwJexCGIDIT68ISzvPg5jofVpU0RB3dee_KCtwf21G8AVL13hHTkqkObfSmczlsjJLqTg/exec';
 
@@ -250,7 +250,40 @@ function payState(c){
   return {k:'none', t:'미정', cls:'none'};
 }
 function payBadge(c){ const p=payState(c); return '<span class="badge pay '+p.cls+'">'+esc(p.t)+'</span>'; }
-function sortCases(a,b){ return stRank(a)-stRank(b) || num(b.premium)-num(a.premium) || String(a.holder).localeCompare(String(b.holder),'ko'); }
+/* ───────── 실효 D-day (대장 확정 2026-12-14) ─────────
+   D-day = 최종납월 + 2개월째 달의 이체일 = 실효 전 마지막 이체일 (이날까지 반드시 막기)
+   최종납월이 없으면 실효예정월의 '전달' 이체일 (실효예정월은 이미 실효가 난 달)
+   🔴 7일 이내·지남 / 🟠 14일 이내 · 납입일 입력·종결·완료 건 제외 · 가장 최근 장부 월에만 표시 */
+function ymParse(s){ const m=/^(\d{2})\.(\d{1,2})$/.exec(String(s||'').trim()); return m ? {y:2000+(+m[1]), m:+m[2]} : null; }
+function ymAdd(o,k){ const t=o.y*12+(o.m-1)+k; return {y:Math.floor(t/12), m:t%12+1}; }
+function xferDate(o, xfer){ const last=new Date(o.y,o.m,0).getDate(); const d=parseInt(String(xfer||''),10); const day=(d>=1&&d<=31)?Math.min(d,last):last; return o.y+'-'+p2(o.m)+'-'+p2(day); }
+function latestMonth(){ return monthsOf(S.all)[0] || ''; }
+function riskOf(c){
+  if(c._rk && c._rk.key===[c.month,c.lastPaid,c.lapse,c.xfer,c.paidDate,c.status,todayStr()].join('|')) return c._rk.v;
+  let v={level:'none'};
+  if(c.month===latestMonth() && !isClosed(c) && !c.paidDate){
+    let base=ymParse(c.lastPaid), target=null, est=false;
+    if(base) target=ymAdd(base,2); else { const lp=ymParse(c.lapse); if(lp){ target=ymAdd(lp,-1); est=true; } }
+    if(target){
+      const date=xferDate(target,c.xfer), dd=dayDiff(todayStr(),date);
+      let missed=0; if(base){ for(let k=1;k<=12;k++){ if(xferDate(ymAdd(base,k),c.xfer)<todayStr()) missed=k; else break; } }
+      v={level: dd<=7?'red':(dd<=14?'orange':'ok'), dd:dd, date:date, missed:missed, est:est||!(parseInt(c.xfer,10)>=1)};
+    }
+  }
+  c._rk={key:[c.month,c.lastPaid,c.lapse,c.xfer,c.paidDate,c.status,todayStr()].join('|'), v:v};
+  return v;
+}
+function ddTxt(dd){ return dd===0?'D-DAY':(dd>0?'D-'+dd:'D+'+(-dd)); }
+function riskBadge(c){
+  const r=riskOf(c); if(r.level==='none') return '';
+  const cls=r.level==='red'?'b-bad':(r.level==='orange'?'b-warn':'b-grey');
+  const ico=r.level==='red'?'🔴 ':(r.level==='orange'?'🟠 ':'');
+  return '<span class="badge '+cls+'" title="실효 전 마지막 이체일 '+esc(md(r.date))+(r.est?' (추정)':'')+'">'+ico+'실효 '+ddTxt(r.dd)+' · '+md(r.date)+(r.missed?' · '+r.missed+'회 미납':'')+'</span>';
+}
+function riskRank(c){ const r=riskOf(c); return (r.level==='red'||r.level==='orange') ? r.dd : 9999; }
+function groupRisk(list){ const at=list.filter(c=>{ const l=riskOf(c).level; return l==='red'||l==='orange'; }); const red=list.filter(c=>riskOf(c).level==='red').length; const min=at.length?Math.min.apply(null,at.map(c=>riskOf(c).dd)):null; return {red:red, n:at.length, min:min}; }
+function riskTabTxt(list){ const g=groupRisk(list); if(!g.n) return '✅ 위험 없음'; return (g.red?'🔴 임박 '+g.red+' · ':'🟠 ')+'최단 '+ddTxt(g.min); }
+function sortCases(a,b){ return riskRank(a)-riskRank(b) || stRank(a)-stRank(b) || num(b.premium)-num(a.premium) || String(a.holder).localeCompare(String(b.holder),'ko'); }
 
 /* ───────── 팀장 / SM 이관 묶음 ───────── */
 const SM_FC_RE = /^김지훈\s*(\(.*\))?$/;   // '김지훈', '김지훈(유래경)' → SM 직접관리
@@ -386,6 +419,40 @@ function showReport(keys){
   m.querySelector('[data-x=copy]').onclick=async()=>{ const ok=await copyText(document.getElementById('rpText').value); toast(ok?'복사되었습니다. 단톡방에 붙여넣으세요.':'복사에 실패했습니다. 글을 길게 눌러 직접 복사해 주세요.'); };
 }
 
+/* ───────── 📣 실효 임박 알림 (팀장 단톡방용, 14일 이내) ───────── */
+function wdTxt(d){ const p=d.split('-').map(Number); const t=new Date(p[0],p[1]-1,p[2]); return (p[1])+'/'+(p[2])+'('+'일월화수목금토'[t.getDay()]+')'; }
+function alertText(){
+  const gs=groups().filter(g=>g.key!=='SM');
+  const lines=['[3팀 실효 임박 알림] '+dowTxt()+' 기준','※ 실효 전 마지막 이체일까지 반드시 납입되도록 챙겨 주세요.'];
+  let cnt=0;
+  gs.forEach(g=>{
+    const at=g.cases.filter(c=>{ const l=riskOf(c).level; return l==='red'||l==='orange'; });
+    if(!at.length) return;
+    lines.push('', '■ '+g.label);
+    at.forEach(c=>{
+      const r=riskOf(c); cnt++;
+      let t='- '+(r.level==='red'?'🔴 ':'🟠 ')+c.holder+' — '+wdTxt(r.date)+' 이체('+ddTxt(r.dd)+')'+(r.missed?' · '+r.missed+'회 미납':'');
+      if(!c.promise) t+=' · 납입가능일 미기재 → 오늘 중 기재 부탁드립니다';
+      else if(c.promise>r.date) t+=' · ⚠ 납입가능일 '+korDate(c.promise)+'이 마지막 이체일보다 늦습니다 → 앞당겨 주세요';
+      else t+=' · 납입가능일 '+korDate(c.promise);
+      lines.push(t);
+    });
+  });
+  if(!cnt) return '[3팀 실효 임박 알림] '+dowTxt()+' 기준\n현재 14일 이내 실효 임박 업체가 없습니다.';
+  return lines.join('\n');
+}
+function showAlert(){
+  const sm=(groups().find(g=>g.key==='SM')||{cases:[]}).cases.filter(c=>{ const l=riskOf(c).level; return l==='red'||l==='orange'; });
+  const m=openModal('<h3>📣 실효 임박 알림 (팀장 단톡방용)</h3><div class="bd">'
+    + (S.month!==latestMonth() ? '<div class="warn">지금 보고 있는 '+esc(ymKor(S.month))+'은 최근 장부가 아니라 임박 표시가 없습니다. 최근 달('+esc(ymKor(latestMonth()))+')로 바꿔서 여세요.</div>' : '')
+    + (sm.length ? '<div class="warn">SM 직접관리 임박 '+sm.length+'건은 팀장 알림에서 뺐습니다: '+sm.map(c=>esc(c.holder)+' '+ddTxt(riskOf(c).dd)).join(', ')+'</div>' : '')
+    + '<textarea class="report" id="alText">'+esc(alertText())+'</textarea>'
+    + '<div class="sub" style="margin-top:6px">14일 이내(🔴 7일 이내·지남, 🟠 14일 이내) · 납입일이 입력된 업체는 빠집니다. 복사 전에 직접 고쳐도 됩니다.</div>'
+    + '</div><div class="ft"><button class="btn" data-x="close">닫기</button><button class="btn gold" data-x="copy">📋 복사하기</button></div>', true);
+  m.querySelector('[data-x=close]').onclick=closeModal;
+  m.querySelector('[data-x=copy]').onclick=async()=>{ const ok=await copyText(document.getElementById('alText').value); toast(ok?'복사되었습니다. 팀장 단톡방에 붙여넣으세요.':'복사에 실패했습니다. 글을 길게 눌러 직접 복사해 주세요.'); };
+}
+
 /* =====================================================================
    SM 화면
    ===================================================================== */
@@ -424,9 +491,9 @@ function renderSM(){
   const over = active.filter(c=>payState(c).k==='over').length;
   const paid = S.cases.filter(c=>payState(c).k==='paid').length;
   const nw = newCases();
-  const tabs = [{key:'ALL', label:'전체', n:S.cases.length, m:''}]
+  const tabs = [{key:'ALL', label:'전체', n:S.cases.length, m:riskTabTxt(S.cases)}]
     .concat(gs.map(g=>({key:g.key, label: g.key==='SM' ? 'SM 직접관리' : g.label, n:g.cases.length,
-      m: g.key==='SM' ? '퇴사자 이관' : '유지율 '+(rateOf(g.key,S.month)!==''? rateOf(g.key,S.month)+'%' : '미기재')})));
+      m: riskTabTxt(g.cases)})));
   const shown = S.tab==='ALL' ? gs.reduce((a,g)=>a.concat(g.cases),[]) : (gs.find(g=>g.key===S.tab)||{cases:[]}).cases;
 
   let gbar='';
@@ -442,7 +509,7 @@ function renderSM(){
     '<div class="top"><div class="top-in"><div class="brand"><span class="t serif">3팀 연체기업 관리 장부</span><span class="s">SM '+SM_NAME+' · '+VER+'</span></div>'
     + '<div class="ctl"><label class="month">장부 월 <input type="month" id="mon" value="'+S.month+'"></label>'
     + '<button class="btn ghost" id="bImport">📥 엑셀 불러오기</button><button class="btn ghost" id="bLinks">🔗 팀장 링크</button>'
-    + '<button class="btn ghost" id="bRefresh">↻ 새로고침</button><button class="btn gold" id="bReportAll">📋 3팀 전체 보고서</button></div></div></div>'
+    + '<button class="btn ghost" id="bRefresh">↻ 새로고침</button><button class="btn ghost" id="bAlert">📣 임박 알림</button><button class="btn gold" id="bReportAll">📋 3팀 전체 보고서</button></div></div></div>'
     + '<div class="wrap">'
     + '<div class="chips"><span class="chip">전체 <b>'+S.cases.length+'</b>건</span><span class="chip">진행 중 <b>'+active.length+'</b>건 · 월보험료 <b>'+sumPrem.toLocaleString('ko-KR')+'</b>원</span>'
     + '<span class="chip'+(over?' bad':'')+'">납입기한 경과 <b>'+over+'</b>건</span><span class="chip">납입완료 <b>'+paid+'</b>건</span>'
@@ -463,6 +530,7 @@ function renderSM(){
   $('bLinks').onclick=showLinks;
   $('bRefresh').onclick=async()=>{ try{ await smReload(); renderSM(); toast('최신 내용으로 불러왔습니다.'); }catch(e){ toast(e.message); } };
   $('bReportAll').onclick=()=>showReport(null);
+  $('bAlert').onclick=showAlert;
   if($('bSeen')) $('bSeen').onclick=()=>{ const mx=S.all.reduce((a,c)=>c.updAt>a?c.updAt:a,''); lsSet('od3_seen',mx); S.seen=mx; renderSM(); };
   document.querySelectorAll('[data-tab]').forEach(b=>b.onclick=()=>{ S.tab=b.dataset.tab; renderSM(); });
   if($('gReport')) $('gReport').onclick=()=>showReport([S.tab]);
@@ -490,7 +558,7 @@ function tableHtml(list){
       + '<td class="num">'+rate+'</td>'
       + '<td class="nw">'+v(ymd(c.base))+'</td>'
       + '<td class="nw">'+v(c.insurer)+'</td>'
-      + '<td class="nw"><b>'+v(c.holder)+'</b> '+stBadge(c)+'</td>'
+      + '<td class="nw"><b>'+v(c.holder)+'</b> '+stBadge(c)+(riskBadge(c)?'<span class="sub" style="margin-top:3px">'+riskBadge(c)+'</span>':'')+'</td>'
       + '<td><div class="clamp w2" title="'+esc(c.product)+'">'+v(c.product)+'</div></td>'
       + '<td class="nw">'+v(ymd(c.cdate))+'</td>'
       + '<td class="num">'+(c.premium?esc(won(c.premium)):E)+'</td>'
@@ -705,6 +773,7 @@ function renderLeader(){
     + '<div class="lwrap">'
     + '<div class="ratebox"><div class="h">장부 월 · 본인유지율 '+tipHtml()+'</div><div class="r"><select id="lMon" style="border:1px solid var(--line);border-radius:8px;padding:8px">'+(function(){ const ms=monthsOf(S.all); if(ms.indexOf(curMonth())<0) ms.unshift(curMonth()); if(ms.indexOf(S.month)<0) ms.unshift(S.month); return ms.sort().reverse().map(m=>'<option value="'+m+'"'+(m===S.month?' selected':'')+'>'+ymKor(m)+'</option>').join(''); })()+'</select><input class="rv" id="lRate" inputmode="decimal" placeholder="예) 92.5" value="'+esc(rateOf(L.name,S.month))+'"> % <button class="btn gold" id="lRateSave">저장</button></div>'
     + '<div class="sub" id="lRateInfo" style="margin-top:6px"></div></div>'
+    + (groupRisk(list).red ? '<div class="warn" style="background:var(--redbg);border-color:#f0c9c9;color:var(--red)"><b>🔴 실효 임박 '+groupRisk(list).red+'건</b> — 실효 전 마지막 이체일이 7일 이내입니다. 맨 위 업체부터 납입가능일을 꼭 기재해 주세요.</div>' : '')
     + '<div class="chips"><span class="chip">담당 <b>'+list.length+'</b>건</span><span class="chip">진행 중 <b>'+active.length+'</b>건</span>'
     + '<span class="chip'+(active.filter(c=>payState(c).k==='over').length?' bad':'')+'">기한경과 <b>'+active.filter(c=>payState(c).k==='over').length+'</b>건</span></div>'
     + (list.length ? list.map(leaderCard).join('') : '<div class="loading">현재 담당 연체 업체가 없습니다.</div>')
@@ -720,7 +789,7 @@ function renderLeader(){
 }
 function leaderCard(c){
   const id=c.id.replace(/[^\w가-힣-]/g,'_');
-  return '<div class="card'+(isClosed(c)?' closed':'')+'" data-card="'+esc(c.id)+'"><div class="ch"><span class="co">'+esc(c.holder)+'</span>'+stBadge(c)+'<span class="ins">'+esc(c.insurer)+'</span></div><div class="cb">'
+  return '<div class="card'+(isClosed(c)?' closed':'')+'" data-card="'+esc(c.id)+'"><div class="ch"><span class="co">'+esc(c.holder)+'</span>'+stBadge(c)+riskBadge(c)+'<span class="ins">'+esc(c.insurer)+'</span></div><div class="cb">'
     + infoGrid(c)
     + (c.smc ? '<div class="smbox"><b>SM 코멘트</b>'+esc(c.smc)+'</div>' : '')
     + '<div class="f"><label>미납사유</label><textarea id="r_'+id+'" data-f="reason">'+esc(c.reason)+'</textarea></div>'
