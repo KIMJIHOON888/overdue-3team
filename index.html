@@ -176,7 +176,7 @@ td.nw{white-space:nowrap}
    3팀 연체기업 관리 장부  — 화면 (SM 화면 + 팀장 링크 화면)
    © 오너스경영연구소 · 무단 복제·배포 금지
    ===================================================================== */
-const VER = 'v1.3.0';
+const VER = 'v1.3.1';
 // ▼ Apps Script 웹앱 주소를 넣으면 팀장 링크가 짧아집니다. (비워 두면 SM 화면에서 입력한 주소를 사용)
 const API_URL = 'https://script.google.com/macros/s/AKfycbwJexCGIDIT68ISzvPg5jofVpU0RB3dee_KCtwf21G8AVL13hHTkqkObfSmczlsjJLqTg/exec';
 
@@ -876,7 +876,7 @@ document.addEventListener('visibilitychange', async()=>{
   if(typeof XLSX==='undefined' && S.mode==='sm') console.warn('엑셀 라이브러리를 불러오지 못했습니다.');
   if(S.mode==='leader'){ leaderBoot(); return; }
   S.pw = ssGet('od3_pw');
-  if(S.pw && apiUrl()){ try{ await smReload(); renderSM(); return; }catch(e){ S.pw=''; renderLogin(e.message); return; } }
+  if(S.pw && apiUrl()){ try{ await smReload(); renderSM(); return; }catch(e){ S.pw=''; ssSet('od3_pw',''); renderLogin(e.message); return; } }  // 틀리면 기억한 비밀번호도 지움 (새로고침마다 틀린 횟수 쌓이는 것 방지)
   renderLogin('');
 })();
 </script>
