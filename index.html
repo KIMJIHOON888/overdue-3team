@@ -84,6 +84,12 @@ td.nw{white-space:nowrap}
 .b-ok{background:var(--greenbg);color:var(--green)}
 .b-grey{background:var(--greybg);color:var(--grey)}
 .b-blue{background:var(--bluebg);color:var(--blue)}
+.b-dark{background:#2b2f36;color:#fff}
+td.claw{background:#fde8e8;color:#9b1c1c;font-weight:800;white-space:nowrap;text-align:right;font-variant-numeric:tabular-nums;border-left:2px solid #e5a3a3;border-right:2px solid #e5a3a3}
+th.claw{background:#b4232c!important;color:#fff!important}
+td.claw .sub{color:#b4232c;font-weight:600}
+.clawbox{background:#fde8e8;border:2px solid #e5a3a3;color:#9b1c1c;border-radius:10px;padding:10px 12px;margin-bottom:12px;font-size:13px}
+.clawbox b{font-size:18px;font-weight:800}
 .pay.ok{background:var(--greenbg);color:var(--green)}
 .pay.bad{background:var(--redbg);color:var(--red)}
 .pay.wait{background:var(--amberbg);color:var(--amber)}
@@ -176,13 +182,13 @@ td.nw{white-space:nowrap}
    3팀 연체기업 관리 장부  — 화면 (SM 화면 + 팀장 링크 화면)
    © 오너스경영연구소 · 무단 복제·배포 금지
    ===================================================================== */
-const VER = 'v1.3.1';
+const VER = 'v1.6.0';
 // ▼ Apps Script 웹앱 주소를 넣으면 팀장 링크가 짧아집니다. (비워 두면 SM 화면에서 입력한 주소를 사용)
 const API_URL = 'https://script.google.com/macros/s/AKfycbwJexCGIDIT68ISzvPg5jofVpU0RB3dee_KCtwf21G8AVL13hHTkqkObfSmczlsjJLqTg/exec';
 
 const SM_NAME = '김지훈';
 const REASONS = ['법인 자금·내부사정','개인 경제사정(소득감소·실직)','이체계좌 잔액부족','계좌·카드 변경/만료','고객 연락두절','보험료 부담·상품 불만','타사 이관','고객 해지 의사','대표·담당자 변경','모집 시 설명 부족','기타'];
-const ACTIONS = ['즉시 납입(부활)','감액완납','납입유예','자동대출납입(APL)','감액 계약변경','유지 불가(실효 확정)'];
+const ACTIONS = ['가상계좌 발송예정','납입가능일에 납입예정','부활예정','유지불가 (실효확정)'];
 const STATUSES = ['미납','실효예정','실효','부활','관찰','완료','종결(실효확정)','종결(해지)'];
 const RATE_TIP = '<b>본인유지율 보는 법</b><br>AZ포털 → 계약관리 → 유지율관리 → <b>FC유지율조회</b> 클릭 → 월 설정 후 <b>조회</b> 클릭';
 
@@ -250,10 +256,11 @@ function payState(c){
   return {k:'none', t:'미정', cls:'none'};
 }
 function payBadge(c){ const p=payState(c); return '<span class="badge pay '+p.cls+'">'+esc(p.t)+'</span>'; }
-/* ───────── 실효 D-day (대장 확정 2026-12-14) ─────────
-   D-day = 최종납월 + 2개월째 달의 이체일 = 실효 전 마지막 이체일 (이날까지 반드시 막기)
-   최종납월이 없으면 실효예정월의 '전달' 이체일 (실효예정월은 이미 실효가 난 달)
-   🔴 7일 이내·지남 / 🟠 14일 이내 · 납입일 입력·종결·완료 건 제외 · 가장 최근 장부 월에만 표시 */
+/* ───────── 실효 D-day (대장 확정 2026-12-14 → 2026-12-28 말일 기준으로 수정) ─────────
+   연체 횟수 = 이번 달 − 최종납월 − 1 (이번 달 보험료는 연체로 세지 않음) · 2회가 되는 달에 실효
+   D-day = 최종납월 + 2개월째 달의 '말일' (이날까지 막으면 유지) — 예) 최종납월 26.10 → 12/31
+   최종납월이 없으면 실효예정월의 '전달' 말일(추정) · 마지막 자동이체일은 배지에 마우스를 올리면 보임
+   🔴 7일 이내 / 🟠 14일 이내 / ⚫ 실효(2회 연체, 부활 필요 — 임박 건수·알림 제외) · 납입일 입력·종결·완료 건 제외 · 가장 최근 장부 월에만 */
 function ymParse(s){ const m=/^(\d{2})\.(\d{1,2})$/.exec(String(s||'').trim()); return m ? {y:2000+(+m[1]), m:+m[2]} : null; }
 function ymAdd(o,k){ const t=o.y*12+(o.m-1)+k; return {y:Math.floor(t/12), m:t%12+1}; }
 function xferDate(o, xfer){ const last=new Date(o.y,o.m,0).getDate(); const d=parseInt(String(xfer||''),10); const day=(d>=1&&d<=31)?Math.min(d,last):last; return o.y+'-'+p2(o.m)+'-'+p2(day); }
@@ -262,12 +269,17 @@ function riskOf(c){
   if(c._rk && c._rk.key===[c.month,c.lastPaid,c.lapse,c.xfer,c.paidDate,c.status,todayStr()].join('|')) return c._rk.v;
   let v={level:'none'};
   if(c.month===latestMonth() && !isClosed(c) && !c.paidDate){
-    let base=ymParse(c.lastPaid), target=null, est=false;
-    if(base) target=ymAdd(base,2); else { const lp=ymParse(c.lapse); if(lp){ target=ymAdd(lp,-1); est=true; } }
-    if(target){
-      const date=xferDate(target,c.xfer), dd=dayDiff(todayStr(),date);
-      let missed=0; if(base){ for(let k=1;k<=12;k++){ if(xferDate(ymAdd(base,k),c.xfer)<todayStr()) missed=k; else break; } }
-      v={level: dd<=7?'red':(dd<=14?'orange':'ok'), dd:dd, date:date, missed:missed, est:est||!(parseInt(c.xfer,10)>=1)};
+    let base=ymParse(c.lastPaid), est=false;
+    if(!base){ const lp=ymParse(c.lapse); if(lp){ base=ymAdd(lp,-3); est=true; } }
+    if(base){
+      const t=new Date(), target=ymAdd(base,2);
+      const missed=Math.max(0,(t.getFullYear()*12+t.getMonth()+1)-(base.y*12+base.m)-1);
+      const date=target.y+'-'+p2(target.m)+'-'+p2(new Date(target.y,target.m,0).getDate());   // 그 달 말일
+      const dd=dayDiff(todayStr(),date);
+      // 대장 규칙(12/28): 이번 달 보험료는 말일까지 연체 아님 · 다음 달에 입금 없으면 연체 1회 확정 · 그 다음 달 말일까지 또 미납이면 실효
+      //  missed 0 → 표시 없음 / 1 → 🟠 연체(이번 달 이체일 전) · 🔴 실효임박(이번 달 이체일 지남, 이체일 없으면 말일 7일 전부터) / 2 이상 → ⚫ 실효
+      const xdate=xferDate(target,c.xfer), hasX=parseInt(c.xfer,10)>=1, passed=hasX ? todayStr()>xdate : dd<=7;
+      v={level: missed>=2||dd<0 ? 'lapsed' : (missed===1 ? (passed?'red':'orange') : 'none'), dd:dd, date:date, missed:missed, xdate:xdate, hasX:hasX, est:est};
     }
   }
   c._rk={key:[c.month,c.lastPaid,c.lapse,c.xfer,c.paidDate,c.status,todayStr()].join('|'), v:v};
@@ -276,13 +288,47 @@ function riskOf(c){
 function ddTxt(dd){ return dd===0?'D-DAY':(dd>0?'D-'+dd:'D+'+(-dd)); }
 function riskBadge(c){
   const r=riskOf(c); if(r.level==='none') return '';
-  const cls=r.level==='red'?'b-bad':(r.level==='orange'?'b-warn':'b-grey');
-  const ico=r.level==='red'?'🔴 ':(r.level==='orange'?'🟠 ':'');
-  return '<span class="badge '+cls+'" title="실효 전 마지막 이체일 '+esc(md(r.date))+(r.est?' (추정)':'')+'">'+ico+'실효 '+ddTxt(r.dd)+' · '+md(r.date)+(r.missed?' · '+r.missed+'회 미납':'')+'</span>';
+  if(r.level==='lapsed') return '<span class="badge b-dark" title="2회 미납 확정 — 실효">⚫ 실효 · 부활 필요</span>';
+  const tip=(r.hasX?'이번 달 자동이체 '+md(r.xdate)+' · ':'')+'실효 기준 '+md(r.date)+' 말일'+(r.est?' (추정)':'');
+  if(r.level==='red') return '<span class="badge b-bad" title="'+esc(tip)+'">🔴 실효임박 · 2회차 미납 · '+ddTxt(r.dd)+' ('+md(r.date)+')</span>';
+  return '<span class="badge b-warn" title="'+esc(tip)+'">🟠 연체 1회 · 실효까지 '+ddTxt(r.dd)+' ('+md(r.date)+')</span>';
 }
-function riskRank(c){ const r=riskOf(c); return (r.level==='red'||r.level==='orange') ? r.dd : 9999; }
+/* ───────── 환수예정금액 (에즈 영업규정 p.19 · 오너스 수수료규정 p.3) ─────────
+   환수 = 신계약 CMP × 모집월 지급률(1차년 425%) × 미유지 회차별 환수율
+   ※ CMP ≈ 월보험료 × 상품별 환산율 (조정률은 자료 없어 미반영 → '추정') · 담당 팀장(FC) 성과수수료 기준 · 유지지급률 100% 가정
+   환산율 출처: SM 김지훈 2026-12 본사 수수료 엑셀(Sheet1)의 환산성적÷보험료 — 상품명 일치 → 보험사 평균 → 없으면 100%('환산율 미확인')
+   검증: 같은 엑셀의 네버낫 실제 환수 1,831,046원 = 1차년 CMP 1,077,086 × 425% × 14회차 40% (계산식 일치)
+   미유지 회차 = 납입회차 + 1 (예: 6회 납입 → 7회차 미유지 75%) · 20회차부터 환수 없음 */
+const CLAW_PAY_RATE = 4.25;
+const CONV_BY_PRODUCT = {   // 공백 뺀 상품명 → 환산율
+  '교보간편경영인정기보험[2501](무배당)[10%체증형플랜,저해약환급금형]': 1.5,
+  '교보간편밸류업종신보험(무배당)(저해약환급금형)': 1.5,
+  '교보K-밸류업종신보험(무배당)(베이직형,저해약환급금형,표준체)': 1.5,
+  '교보경영인정기보험[2501](무배당)[10%체증형플랜,저해약환급금형,표준체]': 1.5,
+  'MAX경영인정기보험탑픽Ⅱ간편가입무배당/해약환급금일부지급형(2609)': 1.29,
+  'MAX종신보험세븐하이픽무배당/해약환급금일부지급형(2604)': 0.9
+};
+const CONV_BY_INSURER = {'교보생명': 1.5};   // 그 보험사 상품이 모두 같은 환산율일 때만
+function convOf(c){
+  const k=String(c.product||'').replace(/\s+/g,'');
+  if(k && CONV_BY_PRODUCT[k]) return {r:CONV_BY_PRODUCT[k], src:'상품 환산율'};
+  if(k){ let best=''; Object.keys(CONV_BY_PRODUCT).forEach(p=>{ if((k.indexOf(p)===0||p.indexOf(k)===0) && p.length>best.length) best=p; }); if(best) return {r:CONV_BY_PRODUCT[best], src:'상품 환산율'}; }
+  const ins=String(c.insurer||'').trim();
+  if(CONV_BY_INSURER[ins]) return {r:CONV_BY_INSURER[ins], src:ins+' 평균'};
+  return {r:1, src:'환산율 미확인'};
+}
+const CLAW_RATES = {2:1,3:1,4:.9,5:.85,6:.8,7:.75,8:.7,9:.65,10:.6,11:.55,12:.5,13:.45,14:.4,15:.35,16:.3,17:.25,18:.2,19:.1};
+function clawOf(c){
+  if(isClosed(c)) return null;
+  const prem=num(c.premium), rd=parseInt(c.round,10);
+  if(!prem || !(rd>=0)) return null;
+  const nr=Math.max(2, rd+1), rate=CLAW_RATES[nr]||0, cv=convOf(c);
+  return {amt: Math.floor(prem*cv.r*CLAW_PAY_RATE*rate), nr:nr, rate:rate, conv:cv.r, src:cv.src};
+}
+function clawTxt(c){ const k=clawOf(c); if(!k) return ''; return k.amt ? won(k.amt) : '환수 없음'; }
+function riskRank(c){ const r=riskOf(c); return r.level==='red' ? r.dd : (r.level==='orange' ? 1000+r.dd : (r.level==='lapsed' ? 5000 : 9999)); }
 function groupRisk(list){ const at=list.filter(c=>{ const l=riskOf(c).level; return l==='red'||l==='orange'; }); const red=list.filter(c=>riskOf(c).level==='red').length; const min=at.length?Math.min.apply(null,at.map(c=>riskOf(c).dd)):null; return {red:red, n:at.length, min:min}; }
-function riskTabTxt(list){ const g=groupRisk(list); if(!g.n) return '✅ 위험 없음'; return (g.red?'🔴 임박 '+g.red+' · ':'🟠 ')+'최단 '+ddTxt(g.min); }
+function riskTabTxt(list){ const g=groupRisk(list), lp=list.filter(c=>riskOf(c).level==='lapsed').length, parts=[]; if(g.red) parts.push('🔴 실효임박 '+g.red); if(g.n-g.red) parts.push('🟠 연체 '+(g.n-g.red)); if(lp) parts.push('⚫ 실효 '+lp); return parts.length ? parts.join(' · ') : '✅ 위험 없음'; }
 function sortCases(a,b){ return riskRank(a)-riskRank(b) || stRank(a)-stRank(b) || num(b.premium)-num(a.premium) || String(a.holder).localeCompare(String(b.holder),'ko'); }
 
 /* ───────── 팀장 / SM 이관 묶음 ───────── */
@@ -425,7 +471,7 @@ function showReport(keys){
 function wdTxt(d){ const p=d.split('-').map(Number); const t=new Date(p[0],p[1]-1,p[2]); return (p[1])+'/'+(p[2])+'('+'일월화수목금토'[t.getDay()]+')'; }
 function alertText(){
   const gs=groups().filter(g=>g.key!=='SM');
-  const lines=['[3팀 실효 임박 알림] '+dowTxt()+' 기준','※ 실효 전 마지막 이체일까지 반드시 납입되도록 챙겨 주세요.'];
+  const lines=['[3팀 실효 임박 알림] '+dowTxt()+' 기준','※ 표시된 날짜(말일)까지 납입되지 않으면 실효됩니다. 반드시 챙겨 주세요.'];
   let cnt=0;
   gs.forEach(g=>{
     const at=g.cases.filter(c=>{ const l=riskOf(c).level; return l==='red'||l==='orange'; });
@@ -433,9 +479,9 @@ function alertText(){
     lines.push('', '■ '+g.label);
     at.forEach(c=>{
       const r=riskOf(c); cnt++;
-      let t='- '+(r.level==='red'?'🔴 ':'🟠 ')+c.holder+' — '+wdTxt(r.date)+' 이체('+ddTxt(r.dd)+')'+(r.missed?' · '+r.missed+'회 미납':'');
+      let t='- '+(r.level==='red'?'🔴 ':'🟠 ')+c.holder+' — '+(r.level==='red'?'실효임박 · ':'연체 1회 · ')+wdTxt(r.date)+'까지 납입('+ddTxt(r.dd)+')';
       if(!c.promise) t+=' · 납입가능일 미기재 → 오늘 중 기재 부탁드립니다';
-      else if(c.promise>r.date) t+=' · ⚠ 납입가능일 '+korDate(c.promise)+'이 마지막 이체일보다 늦습니다 → 앞당겨 주세요';
+      else if(c.promise>r.date) t+=' · ⚠ 납입가능일 '+korDate(c.promise)+'이 실효 기준일('+korDate(r.date)+')보다 늦습니다 → 앞당겨 주세요';
       else t+=' · 납입가능일 '+korDate(c.promise);
       lines.push(t);
     });
@@ -548,7 +594,7 @@ function upsertRate(r){ const i=S.rates.findIndex(x=>x.leader===r.leader&&x.mont
 
 function tableHtml(list){
   const nwIds = new Set(newCases().map(c=>c.id));
-  const head = ['담당FC','('+monthLabel(S.month)+') 본인유지율'+tipHtml(),'기준일','원수사','계약자','상품명','계약일','월보험료','현재 납입회차','이체일','최종납월','미납시작월','실효예정월','미납사유','조치방안','유지가능성','납입가능일','납입일','납입확인','SM코멘트'];
+  const head = ['담당FC','('+monthLabel(S.month)+') 본인유지율'+tipHtml(),'기준일','원수사','계약자','상품명','계약일','월보험료','현재 납입회차','이체일','최종납월','💸 환수예정금액(추정)','미납시작월','실효예정월','미납사유','조치방안','유지가능성','납입가능일','납입일','납입확인','SM코멘트'];
   const E = '<span class="empty">—</span>';
   const v = x => x ? esc(x) : E;
   const rows = list.map(c=>{
@@ -567,6 +613,7 @@ function tableHtml(list){
       + '<td class="num">'+(c.round?esc(c.round)+'회':E)+'</td>'
       + '<td class="num">'+(c.xfer?esc(String(c.xfer).replace(/일$/,''))+'일':E)+'</td>'
       + '<td class="nw">'+v(c.lastPaid)+'</td>'
+      + (clawOf(c) ? '<td class="claw" title="월보험료 × 환산율 '+Math.round(clawOf(c).conv*100)+'%('+esc(clawOf(c).src)+') × 425% × '+clawOf(c).nr+'회차 미유지 환수율 '+Math.round(clawOf(c).rate*100)+'% — 조정률 미반영 추정">'+esc(clawTxt(c))+'<span class="sub">'+clawOf(c).nr+'회차 '+Math.round(clawOf(c).rate*100)+'% · 환산 '+(clawOf(c).src==='환산율 미확인'?'미확인':Math.round(clawOf(c).conv*100)+'%')+'</span></td>' : '<td class="claw"><span class="empty">—</span></td>')
       + '<td class="nw">'+v(c.unpaidStart)+'</td>'
       + '<td class="nw">'+v(c.lapse)+'</td>'
       + '<td><div class="clamp" title="'+esc(c.reason)+'">'+v(c.reason)+'</div></td>'
@@ -577,8 +624,8 @@ function tableHtml(list){
       + '<td class="nw">'+payBadge(c)+'</td>'
       + '<td><div class="clamp" title="'+esc(c.smc)+'">'+v(c.smc)+'</div></td></tr>';
   }).join('');
-  return '<div class="tbl-wrap"><table><thead><tr>'+head.map(h=>'<th>'+h+'</th>').join('')+'</tr></thead><tbody>'
-    + (rows || '<tr><td colspan="20" class="empty">해당 업체 없음</td></tr>') + '</tbody></table></div>';
+  return '<div class="tbl-wrap"><table><thead><tr>'+head.map(h=>'<th'+(h.indexOf('환수예정')>=0?' class="claw"':'')+'>'+h+'</th>').join('')+'</tr></thead><tbody>'
+    + (rows || '<tr><td colspan="21" class="empty">해당 업체 없음</td></tr>') + '</tbody></table></div>';
 }
 
 function infoGrid(c){
@@ -603,10 +650,11 @@ function editCase(id){
   const isSM=groupOf(c)==='SM';
   const who = isSM ? SM_NAME+' SM 직접관리'+(origOf(c)?' (원담당 '+origOf(c)+')':'') : c.fc+' '+leaderTitle(c.fc);
   const m=openModal('<h3>'+esc(c.holder)+' '+stBadge(c)+'</h3><div class="bd">'
+    + '<div class="f"><label>업체명 (계약자) <span class="sub" style="display:inline;font-weight:400">— 가려진 이름(*)은 여기서 고치면 다음 엑셀부터 자동으로 이어 씀</span></label><input id="eHolder" value="'+esc(c.holder)+'"></div>'
     + '<div class="sub" style="margin-bottom:8px">담당: '+esc(who)+(c.updAt?' · 마지막 수정 '+esc(c.updAt)+' ('+esc(c.updBy)+')':'')+'</div>'
     + infoGrid(c)
-    + '<div class="f"><label>미납사유</label><textarea id="eReason">'+esc(c.reason)+'</textarea>'+reasonPicker('eReason')+'</div>'
-    + '<div class="row2"><div class="f"><label>조치방안</label><input id="eAction" list="dlAction" value="'+esc(c.action)+'"></div>'
+    + '<div class="f"><label>미납사유 <span class="sub" style="display:inline;font-weight:400">(링크 전달 시 마다 일자 기록후 작성할것)</span></label><textarea id="eReason">'+esc(c.reason)+'</textarea></div>'
+    + '<div class="row2"><div class="f"><label>조치방안</label><input id="eAction" list="dlAction" value="'+esc(c.action)+'" placeholder="직접작성 or 메뉴선택"></div>'
     + '<div class="f"><label>유지가능성</label>'+segHtml('ePossib',c.possib)+'</div></div>'
     + '<div class="row2"><div class="f"><label>납입가능일</label><input type="date" id="ePromise" value="'+esc(c.promise)+'"></div>'
     + '<div class="f"><label>납입일 (입금 확인되면 입력)</label><input type="date" id="ePaid" value="'+esc(c.paidDate)+'"></div></div>'
@@ -623,7 +671,7 @@ function editCase(id){
   q('[data-x=close]').onclick=closeModal;
   q('[data-x=save]').onclick=async()=>{
     const btn=q('[data-x=save]'); btn.disabled=true; q('#eErr').textContent='';
-    const fields={reason:q('#eReason').value, action:q('#eAction').value, possib:segVal(q('#ePossib')), promise:q('#ePromise').value, paidDate:q('#ePaid').value, status:q('#eStatus').value, smc:q('#eSmc').value};
+    const fields={holder:q('#eHolder').value.trim()||c.holder, reason:q('#eReason').value, action:q('#eAction').value, possib:segVal(q('#ePossib')), promise:q('#ePromise').value, paidDate:q('#ePaid').value, status:q('#eStatus').value, smc:q('#eSmc').value};
     try{
       const nc=await api('smSave',{pw:S.pw, id:c.id, month:c.month, base:c.updAt, fields:fields});
       Object.assign(c,nc); closeModal(); renderSM(); toast('저장되었습니다.');
@@ -820,7 +868,7 @@ function renderLeader(){
     + '<div class="lwrap">'
     + '<div class="ratebox"><div class="h">장부 월 · 본인유지율 '+tipHtml()+'</div><div class="r"><select id="lMon" style="border:1px solid var(--line);border-radius:8px;padding:8px">'+(function(){ const ms=monthsOf(S.all); if(ms.indexOf(curMonth())<0) ms.unshift(curMonth()); if(ms.indexOf(S.month)<0) ms.unshift(S.month); return ms.sort().reverse().map(m=>'<option value="'+m+'"'+(m===S.month?' selected':'')+'>'+ymKor(m)+'</option>').join(''); })()+'</select><input class="rv" id="lRate" inputmode="decimal" placeholder="예) 92.5" value="'+esc(rateOf(L.name,S.month))+'"> % <button class="btn gold" id="lRateSave">저장</button></div>'
     + '<div class="sub" id="lRateInfo" style="margin-top:6px"></div></div>'
-    + (groupRisk(list).red ? '<div class="warn" style="background:var(--redbg);border-color:#f0c9c9;color:var(--red)"><b>🔴 실효 임박 '+groupRisk(list).red+'건</b> — 실효 전 마지막 이체일이 7일 이내입니다. 맨 위 업체부터 납입가능일을 꼭 기재해 주세요.</div>' : '')
+    + (groupRisk(list).red ? '<div class="warn" style="background:var(--redbg);border-color:#f0c9c9;color:var(--red)"><b>🔴 실효임박 '+groupRisk(list).red+'건</b> — 이번 달 말일까지 납입되지 않으면 실효됩니다. 맨 위 업체부터 납입가능일을 꼭 기재해 주세요.</div>' : '')
     + '<div class="chips"><span class="chip">담당 <b>'+list.length+'</b>건</span><span class="chip">진행 중 <b>'+active.length+'</b>건</span>'
     + '<span class="chip'+(active.filter(c=>payState(c).k==='over').length?' bad':'')+'">기한경과 <b>'+active.filter(c=>payState(c).k==='over').length+'</b>건</span></div>'
     + (list.length ? list.map(leaderCard).join('') : '<div class="loading">현재 담당 연체 업체가 없습니다.</div>')
@@ -838,9 +886,10 @@ function leaderCard(c){
   const id=c.id.replace(/[^\w가-힣-]/g,'_');
   return '<div class="card'+(isClosed(c)?' closed':'')+'" data-card="'+esc(c.id)+'"><div class="ch"><span class="co">'+esc(c.holder)+'</span>'+stBadge(c)+riskBadge(c)+'<span class="ins">'+esc(c.insurer)+'</span></div><div class="cb">'
     + infoGrid(c)
+    + (clawOf(c) && clawOf(c).amt ? '<div class="clawbox">💸 실효되면 환수 예정 (추정) <b>'+esc(won(clawOf(c).amt))+'</b><span class="sub" style="color:#b4232c">'+clawOf(c).nr+'회차 미유지 환수율 '+Math.round(clawOf(c).rate*100)+'% · 월보험료 × 환산율 '+(clawOf(c).src==='환산율 미확인'?'미확인(100%)':Math.round(clawOf(c).conv*100)+'%')+' × 425% 기준 추정</span></div>' : '')
     + (c.smc ? '<div class="smbox"><b>SM 코멘트</b>'+esc(c.smc)+'</div>' : '')
-    + '<div class="f"><label>미납사유</label><textarea id="r_'+id+'" data-f="reason">'+esc(c.reason)+'</textarea></div>'
-    + '<div class="f"><label>조치방안</label><input data-f="action" list="dlAction" value="'+esc(c.action)+'" placeholder="목록에서 고르거나 직접 입력"></div>'
+    + '<div class="f"><label>미납사유 <span class="sub" style="display:inline;font-weight:400">(링크 전달 시 마다 일자 기록후 작성할것)</span></label><textarea id="r_'+id+'" data-f="reason">'+esc(c.reason)+'</textarea></div>'
+    + '<div class="f"><label>조치방안</label><input data-f="action" list="dlAction" value="'+esc(c.action)+'" placeholder="직접작성 or 메뉴선택"></div>'
     + '<div class="f"><label>유지가능성</label>'+segHtml('p_'+id,c.possib)+'</div>'
     + '<div class="row2"><div class="f"><label>납입가능일</label><input type="date" data-f="promise" value="'+esc(c.promise)+'"></div>'
     + '<div class="f"><label>납입일 (입금되면 입력)</label><input type="date" data-f="paidDate" value="'+esc(c.paidDate)+'"></div></div>'
